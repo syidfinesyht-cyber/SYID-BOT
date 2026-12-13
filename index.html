@@ -1,33 +1,149 @@
 
-<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#100b1c">
-  <title>SYIDZ BOT</title>
-  <link rel="stylesheet" href="style.css">
-</head>
-<body>
-  <header>
-    <h1>SYIDZ BOT</h1>
-    <p>WhatsApp Bot Dashboard</p>
-  </header>
+require("dotenv").config();
 
-  <main>
-    <section class="card">
-      <h2>Status Bot</h2>
-      <p id="status">Memeriksa koneksi...</p>
-      <button id="connect">Hubungkan WhatsApp</button>
-    </section>
+const express = require("express");
+const path = require("path");
+const pino = require("pino");
 
-    <section class="card">
-      <h2>Informasi</h2>
-      <p>Bot menggunakan sistem Baileys.</p>
-      <p>Private Access</p>
-    </section>
-  </main>
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason
+} = require("@whiskeysockets/baileys");
 
-  <script src="app.js"></script>
-</body>
-</html>
+const app = express();
+const PORT = process.env.PORT || 3000;
+const AUTH_DIR = process.env.AUTH_DIR || "auth_info";
+
+app.use(express.json());
+app.use(express.static(path.join(__dirname, "public")));
+
+app.get("/", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
+let sock = null;
+let status = "Belum terhubung";
+let pairingCode = "";
+
+async function startBot() {
+  if (sock) return sock;
+
+  const { state, saveCreds } =
+    await useMultiFileAuthState(AUTH_DIR);
+
+  sock = makeWASocket({
+    auth: state,
+    logger: pino({ level: "silent" }),
+    browser: ["SYIDZ BOT", "Chrome", "1.0.0"]
+  });
+
+  sock.ev.on("creds.update", saveCreds);
+
+  sock.ev.on("connection.update", (update) => {
+    const { connection, lastDisconnect } = update;
+
+    if (connection === "connecting") {
+      status = "Menghubungkan...";
+    }
+
+    if (connection === "open") {
+      status = "Terhubung";
+      pairingCode = "";
+    }
+
+    if (connection === "close") {
+      status = "Terputus";
+      sock = null;
+      pairingCode = "";
+
+      const code =
+        lastDisconnect?.error?.output?.statusCode;
+
+      if (code !== DisconnectReason.loggedOut) {
+        setTimeout(() => {
+          startBot().catch(console.error);
+        }, 5000);
+      }
+    }
+  });
+
+  sock.ev.on("messages.upsert", async ({ messages }) => {
+    for (const msg of messages) {
+      if (!msg.message || msg.key.fromMe) continue;
+
+      const jid = msg.key.remoteJid;
+
+      const text =
+        msg.message.conversation ||
+        msg.message.extendedTextMessage?.text ||
+        "";
+
+      if (text === ".ping") {
+        await sock.sendMessage(jid, {
+          text: "Pong! SYIDZ BOT aktif."
+        });
+      }
+
+      if (text === ".menu") {
+        await sock.sendMessage(jid, {
+          text: "SYIDZ BOT\n\n.menu - Menu bot\n.ping - Cek bot"
+        });
+      }
+    }
+  });
+
+  return sock;
+}
+
+app.get("/api/status", (req, res) => {
+  res.json({ status, pairingCode });
+});
+
+app.post("/api/connect", async (req, res) => {
+  try {
+    let number = String(req.body.number || "");
+    number = number.replace(/\D/g, "");
+
+    if (!/^[1-9][0-9]{9,14}$/.test(number)) {
+      return res.status(400).json({
+        message: "Format nomor tidak valid."
+      });
+    }
+
+    if (status === "Terhubung") {
+      return res.json({ message: "WhatsApp sudah terhubung." });
+    }
+
+    if (pairingCode) {
+      return res.json({ pairingCode });
+    }
+
+    status = "Menyiapkan pairing code";
+
+    const socket = await startBot();
+
+    const code = await socket.requestPairingCode(number);
+
+    pairingCode = code;
+    status = "Menunggu penautan";
+
+    res.json({ pairingCode: code });
+
+  } catch (error) {
+    console.error(error);
+    status = "Gagal membuat pairing code";
+
+    res.status(500).json({
+      message: "Gagal membuat pairing code. Periksa log Railway."
+    });
+  }
+});
+
+app.get("/health", (req, res) => {
+  res.send("OK");
+});
+
+app.listen(PORT, () => {
+  console.log("SYIDZ BOT berjalan di port " + PORT);
+});
