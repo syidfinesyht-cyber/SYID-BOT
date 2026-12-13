@@ -9,16 +9,29 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
   <header>
     <h1>SYIDZ BOT</h1>
     <p>WhatsApp Bot Dashboard</p>
   </header>
 
   <main>
+
     <section class="card">
       <h2>Status Bot</h2>
+
       <p id="status">Memeriksa koneksi...</p>
+
+      <input
+        type="tel"
+        id="number"
+        placeholder="Contoh: 6281234567890"
+      >
+
       <button id="connect">Hubungkan WhatsApp</button>
+
+      <p>Kode Penautan:</p>
+      <h2 id="pairing-code">Belum tersedia</h2>
     </section>
 
     <section class="card">
@@ -26,6 +39,7 @@
       <p>Bot menggunakan sistem Baileys.</p>
       <p>Private Access</p>
     </section>
+
   </main>
 
   <script src="app.js"></script>
