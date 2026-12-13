@@ -6,7 +6,7 @@ export const config = {
   mode: 'public',
 
   owner: [
-    '628xxxxxxxxxx'
+    '6287741400734'
   ],
 
   bot: {
