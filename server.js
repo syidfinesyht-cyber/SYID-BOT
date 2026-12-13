@@ -4,7 +4,7 @@ require("dotenv").config();
 const express = require("express");
 const path = require("path");
 const pino = require("pino");
-const QRCode = require("qrcode");
+const crypto = require("crypto");
 
 const {
   default: makeWASocket,
@@ -15,23 +15,34 @@ const {
 const app = express();
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || "auth_info";
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
 app.use(express.json());
+app.use(express.static(path.join(__dirname, "public")));
 
-// Folder website
-const publicPath = path.join(__dirname, "public");
-app.use(express.static(publicPath));
-
-// Halaman utama
 app.get("/", (req, res) => {
-  res.sendFile(path.join(publicPath, "index.html"));
+  res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
-let sock;
+let sock = null;
 let status = "Belum terhubung";
-let qr = "";
+let pairingCode = "";
+
+function isAdmin(req) {
+  const password = req.headers["x-admin-password"];
+
+  if (!ADMIN_PASSWORD || !password) return false;
+
+  const a = Buffer.from(String(password));
+  const b = Buffer.from(ADMIN_PASSWORD);
+
+  return a.length === b.length &&
+    crypto.timingSafeEqual(a, b);
+}
 
 async function startBot() {
+  if (sock) return sock;
+
   const { state, saveCreds } =
     await useMultiFileAuthState(AUTH_DIR);
 
@@ -43,27 +54,30 @@ async function startBot() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", async (update) => {
-    const { connection, lastDisconnect, qr: newQR } = update;
+  sock.ev.on("connection.update", (update) => {
+    const { connection, lastDisconnect } = update;
 
-    if (newQR) {
-      qr = await QRCode.toDataURL(newQR);
-      status = "Menunggu scan QR";
+    if (connection === "connecting") {
+      status = "Menghubungkan...";
     }
 
     if (connection === "open") {
       status = "Terhubung";
-      qr = "";
+      pairingCode = "";
     }
 
     if (connection === "close") {
       status = "Terputus";
+      sock = null;
+      pairingCode = "";
 
-      if (
-        lastDisconnect?.error?.output?.statusCode !==
-        DisconnectReason.loggedOut
-      ) {
-        setTimeout(startBot, 5000);
+      const code =
+        lastDisconnect?.error?.output?.statusCode;
+
+      if (code !== DisconnectReason.loggedOut) {
+        setTimeout(() => {
+          startBot().catch(console.error);
+        }, 5000);
       }
     }
   });
@@ -91,16 +105,56 @@ async function startBot() {
       }
     }
   });
+
+  return sock;
 }
 
 app.get("/api/status", (req, res) => {
-  res.json({ status, qr });
+  res.json({
+    status,
+    pairingCode: isAdmin(req) ? pairingCode : ""
+  });
 });
 
-app.post("/api/connect", (req, res) => {
-  res.json({
-    message: "Bot sedang memulai koneksi."
-  });
+app.post("/api/connect", async (req, res) => {
+  if (!isAdmin(req)) {
+    return res.status(401).json({
+      message: "Akses admin ditolak."
+    });
+  }
+
+  try {
+    let number = String(req.body.number || "");
+    number = number.replace(/\D/g, "");
+
+    if (!/^[1-9][0-9]{9,14}$/.test(number)) {
+      return res.status(400).json({
+        message: "Format nomor tidak valid."
+      });
+    }
+
+    if (status === "Terhubung") {
+      return res.json({
+        message: "WhatsApp sudah terhubung."
+      });
+    }
+
+    const socket = await startBot();
+    const code = await socket.requestPairingCode(number);
+
+    pairingCode = code;
+    status = "Menunggu penautan";
+
+    res.json({ pairingCode: code });
+
+  } catch (error) {
+    console.error(error);
+    status = "Gagal membuat pairing code";
+
+    res.status(500).json({
+      message: "Gagal membuat pairing code."
+    });
+  }
 });
 
 app.get("/health", (req, res) => {
@@ -109,5 +163,4 @@ app.get("/health", (req, res) => {
 
 app.listen(PORT, () => {
   console.log("SYIDZ BOT berjalan di port " + PORT);
-  startBot().catch(console.error);
 });
